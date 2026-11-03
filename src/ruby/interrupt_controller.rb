@@ -10,6 +10,9 @@
 #   every running or interrupted process group gets Ctrl-C, then SIGKILL
 #   after one grace period, and Interrupt is raised in the thread that
 #   installed the controller.
+# - Fail-fast stops a section's other commands as a first press would, but
+#   is reported as their failure, not an interruption. A first press while
+#   it stops them only says so; a second force quits.
 # - A patient controller (for cleanup) only warns on the first press; each
 #   later press stops the running command, and the run carries on.
 #
@@ -24,6 +27,7 @@ class InterruptController
   module Unmanaged
     def self.start(_command) = yield && true
     def self.finished(_command) = nil
+    def self.fail_fast(_command) = nil
     def self.section(**) = yield
     def self.interrupted? = false
     def self.patient? = false
@@ -59,6 +63,8 @@ class InterruptController
     @stopper = nil
     @force_quitting = false
     @interrupt_raised = false
+    @fail_fast_by = nil
+    @fail_fast_pressed = false
   end
 
   def install
@@ -89,6 +95,8 @@ class InterruptController
       @in_section = true
       @section_interrupted = false
       @interrupted_groups = []
+      @fail_fast_by = nil
+      @fail_fast_pressed = false
       @spinner = spinner
     end
     completed = false
@@ -115,6 +123,10 @@ class InterruptController
   def start(command)
     @mutex.synchronize do
       return false if @section_interrupted || @force_quitting
+      if @fail_fast_by
+        command.mark_stopping(by: @fail_fast_by)
+        return false
+      end
 
       @running[command] = yield
       true
@@ -122,6 +134,24 @@ class InterruptController
   end
 
   def finished(command) = @mutex.synchronize { @running.delete(command) }
+
+  # Stops the section's other commands because `failed` failed. Only the
+  # first failure counts, and none once Ctrl-C was pressed.
+  def fail_fast(failed)
+    others =
+      @mutex.synchronize do
+        if !@in_section || @fail_fast_by || @section_interrupted ||
+             @force_quitting
+          return
+        end
+
+        @fail_fast_by = failed.name
+        @interrupted_groups.concat(@running.values)
+        @running.dup
+      end
+    say "#{failed.name} failed — stopping the other checks (fail-fast)"
+    mark_and_signal(others) { |command| command.mark_stopping(by: failed.name) }
+  end
 
   def patient? = @patient
 
@@ -158,7 +188,10 @@ class InterruptController
   def impatient_action
     if @force_quitting
       [:already_stopping, nil]
-    elsif !@in_section || @section_interrupted
+    elsif @fail_fast_by && !@fail_fast_pressed && @in_section
+      @fail_fast_pressed = true
+      [:already_failing_fast, nil]
+    elsif !@in_section || @section_interrupted || @fail_fast_pressed
       @force_quitting = true
       [:force_quit, (@running.values + @interrupted_groups).uniq]
     else
@@ -185,8 +218,12 @@ class InterruptController
 
   def interrupt(running)
     say "Ctrl-C detected, attempting to stop gracefully. Press Ctrl-C again to force quit."
+    mark_and_signal(running, &:mark_interrupting)
+  end
+
+  def mark_and_signal(running)
     running.each do |command, group|
-      command.mark_interrupting
+      yield command
       signal(group, "INT")
     end
   end
@@ -213,13 +250,22 @@ class InterruptController
 
   def already_stopping(_targets) = say("Already stopping, please wait.")
 
+  def already_failing_fast(_targets)
+    say "Already stopping (fail-fast); press Ctrl-C again to force quit."
+  end
+
   def say(message)
     Command.clear_single_line_spinner if @mutex.synchronize { @spinner }
     puts "\n#{message}"
   end
 
   def stop_abandoned
-    groups = @mutex.synchronize { @running.values }
+    groups =
+      @mutex.synchronize do
+        # Its commands fail as they're stopped; that's no reason to fail fast
+        @section_interrupted = true
+        @running.values
+      end
     report_survivors(stop_groups(groups)) if groups.any?
   end
 

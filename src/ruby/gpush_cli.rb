@@ -118,6 +118,15 @@ module GpushCli
       ) { |name| (parsing_options[:skip] ||= []) << name }
 
       opts.on(
+        "--[no-]fail-fast",
+        *HelpText.option(
+          "When a parallel_run check fails, stop the others instead of " \
+            "waiting for them (overrides config; a command's own fail_fast " \
+            "still wins)",
+        ),
+      ) { |v| parsing_options[:fail_fast] = v }
+
+      opts.on(
         "--config-file=FILE",
         *HelpText.option(
           "Use FILE instead of searching for gpushrc.yml/gpushrc.yaml",

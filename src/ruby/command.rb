@@ -18,6 +18,7 @@ class Command
               :prefix_output,
               :spinner_enabled,
               :pid,
+              :controller,
               :start_time,
               :end_time
 
@@ -29,6 +30,8 @@ class Command
     skipped
     interrupted
     interrupting
+    stopping
+    stopped
   ].freeze
 
   ENV_ERROR_MESSAGE = "The 'env' field must be a hash of key-value pairs".freeze
@@ -41,7 +44,10 @@ class Command
     verbose
     only_worktree
     only_no_worktree
+    fail_fast
   ].freeze
+
+  attr_accessor :fail_fast
 
   def set_status(new_status)
     unless STATUS.include?(new_status)
@@ -75,6 +81,7 @@ class Command
     @output = []
     @prefix_output = prefix_output
     @spinner_enabled = spinner
+    @fail_fast = false
     @name = self.class.name_of(command_dict)
     raise GpushError, 'must have a "shell" field.' unless command_dict["shell"]
     @skipped_by_flag = SkipHelper.skip?(@name, skip)
@@ -126,7 +133,13 @@ class Command
       # registered, and while it is unregistered, so neither step is skipped
       Thread.handle_interrupt(Interrupt => :never) { started = spawn }
       unless started
-        set_status "interrupted" unless fail?
+        @status_lock.synchronize do
+          if stopping?
+            set_status "stopped"
+          elsif !fail?
+            set_status "interrupted"
+          end
+        end
         return false
       end
 
@@ -154,19 +167,33 @@ class Command
   def wait_for_exit
     read_output
     _, exit_status = Process.wait2(pid)
-    if exit_status.success?
-      set_status "success"
-    elsif interrupting?
-      # Only a command gpush sent Ctrl-C counts as interrupted; one killed
-      # by anything else (a crash, the OOM killer) failed
-      set_status "interrupted"
-    else
-      set_status "fail"
+    @status_lock.synchronize do
+      if exit_status.success?
+        set_status "success"
+      elsif interrupting?
+        # Only a command gpush sent Ctrl-C counts as interrupted; one killed
+        # by anything else (a crash, the OOM killer) failed
+        set_status "interrupted"
+      elsif stopping?
+        set_status "stopped"
+      else
+        set_status "fail"
+      end
     end
   end
 
   def mark_interrupting
     @status_lock.synchronize { set_status "interrupting" if working? }
+  end
+
+  # Stopped by fail-fast because the command named `by` failed
+  def mark_stopping(by:)
+    @status_lock.synchronize do
+      next unless working?
+
+      @stopped_by = by
+      set_status "stopping"
+    end
   end
 
   # Uses PTY for real-time output, capturing both stdout and stderr. Returns
@@ -278,6 +305,7 @@ class Command
 
   def final_summary
     reason = " (by --skip)" if @skipped_by_flag
+    reason = " (fail-fast: #{@stopped_by})" if stopped?
     "#{COLORS[:reset]}#{name}: #{color}#{status.upcase}#{COLORS[:reset]}#{reason} #{duration_text}"
   end
 
@@ -298,7 +326,8 @@ class Command
     return "✗" if fail?
     return "⏭" if skipped?
     return "⏸" if interrupted?
-    return "⏳" if interrupting?
+    return "⏹" if stopped?
+    return "⏳" if interrupting? || stopping?
     return "…" if verbose
     SPINNER[output.length % SPINNER.size]
   end
@@ -311,7 +340,7 @@ class Command
       COLORS[:red]
     when "skipped"
       COLORS[:yellow]
-    when "interrupted", "interrupting"
+    when "interrupted", "interrupting", "stopped", "stopping"
       COLORS[:cyan]
     when "not started", "working"
       COLORS[:white] # Still running
@@ -364,12 +393,16 @@ class Command
   # The gpush options a command run depends on, with their defaults
   # With a command's own entry, its verbose setting overrides the global one
   def self.run_settings(options, command_dict = {})
-    own_verbose = command_dict["verbose"]
     {
-      verbose: own_verbose.nil? ? options[:verbose] : own_verbose,
+      verbose: own_or_global(options, command_dict, :verbose),
       spinner: options[:spinner] != false,
       skip: options[:skip] || [],
     }
+  end
+
+  def self.own_or_global(options, command_dict, key)
+    own = command_dict[key.to_s]
+    own.nil? ? options[key] : own
   end
 
   # Class method to run commands in parallel and show summary
@@ -377,7 +410,11 @@ class Command
     verbose, spinner, skip =
       run_settings(options).values_at(:verbose, :spinner, :skip)
     all_commands =
-      command_defs.map { |cmd| new(cmd, verbose:, spinner:, skip:) }
+      command_defs.map do |cmd|
+        new(cmd, verbose:, spinner:, skip:).tap do |command|
+          command.fail_fast = !!own_or_global(options, cmd, :fail_fast)
+        end
+      end
 
     announce_commands(all_commands) unless spinner
 
@@ -423,6 +460,9 @@ class Command
         command.set_status "fail"
         command.print_nonverbose_output unless verbose
       ensure
+        if command.fail? && command.fail_fast
+          command.controller.fail_fast(command)
+        end
         # Without the spinner, this is the only sign a command has finished
         puts command.final_summary unless spinner
       end

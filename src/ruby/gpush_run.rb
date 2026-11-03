@@ -27,7 +27,8 @@ module GpushRun
             gpush run COMMAND
 
           COMMAND is matched against the name (or shell) of entries under
-          parallel_run in the config file.
+          parallel_run in the config file. Its fail_fast key has no effect
+          here, and --fail-fast is not accepted.
 
           Examples:
             gpush run rspec

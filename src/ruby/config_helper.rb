@@ -20,6 +20,7 @@ module ConfigHelper
   KNOWN_TOP_LEVEL_KEYS = [
     *COMMAND_SECTIONS,
     "cleanup",
+    "fail_fast",
     "fix",
     "get_specs",
     "gpush_changed_files",
@@ -84,6 +85,7 @@ module ConfigHelper
 
       if unknown_key_warn
         reject_skip_key(config)
+        validate_fail_fast(config)
         warn_if_any_top_level_keys_are_not_known(config)
       end
       config
@@ -97,6 +99,34 @@ module ConfigHelper
 
       raise GpushError,
             "'skip' can't be set in the config file. Use --skip=NAME on the command line to skip a command for one run."
+    end
+
+    # Only parallel_run runs its commands side by side, so only there can
+    # one failure stop the others
+    def validate_fail_fast(config)
+      unless [nil, true, false].include?(config["fail_fast"])
+        raise GpushError, "'fail_fast' must be true or false"
+      end
+
+      [*COMMAND_SECTIONS, "cleanup", "fix"].each do |section|
+        commands = config[section]
+        next unless commands.is_a?(Array)
+
+        commands
+          .grep(Hash)
+          .each do |cmd|
+            next unless cmd.key?("fail_fast")
+
+            name = Command.name_of(cmd)
+            if section != "parallel_run"
+              raise GpushError,
+                    "'fail_fast' is only allowed on parallel_run commands; found on '#{name}' in #{section}"
+            end
+            unless [true, false].include?(cmd["fail_fast"])
+              raise GpushError, "'fail_fast' on '#{name}' must be true or false"
+            end
+          end
+      end
     end
 
     def warn_if_any_top_level_keys_are_not_known(config)

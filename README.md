@@ -42,6 +42,7 @@ while in a directory within your git repo
 | -v, --verbose                      | stream each command's output while it runs, instead of only on failure                                               |
 | -u, --set-upstream                 | create the branch on origin without asking, when it has no remote branch yet                                         |
 | --skip=NAME                        | skip the command with this name (or shell) for one run; repeat to skip more. See [Skipping checks](#skipping-checks) |
+| --fail-fast / --no-fail-fast       | stop the other `parallel_run` checks when one fails (overrides config). See [Fail-fast](#fail-fast)                  |
 | --config-file=FILE                 | use an alternate config file. Default is gpushrc(.yml \| .yaml)                                                      |
 | --spinner / --no-spinner           | show/hide the live single-line spinner while commands run (overrides config)                                         |
 | --worktree / --no-worktree         | run checks in an isolated git worktree (overrides config)                                                            |
@@ -161,6 +162,7 @@ Gpush will look for a config file in the current directory. If not found, it wil
 | `post_push_success`        | list of commands     | run after a successful push. See [After the push](#after-the-push-post_push_success-and-post_push_failure).                                                                                                                                                                                                                                                            |
 | `post_push_failure`        | list of commands     | run after a failed push. See [After the push](#after-the-push-post_push_success-and-post_push_failure).                                                                                                                                                                                                                                                                |
 | `cleanup`                  | list of commands     | run however gpush exits, to tear down what `pre_run` set up. See [Cleanup](#cleanup-cleanup).                                                                                                                                                                                                                                                                          |
+| `fail_fast`                | boolean              | when a `parallel_run` check fails, stop the others (default `false`). See [Fail-fast](#fail-fast).                                                                                                                                                                                                                                                                     |
 | `spinner`                  | boolean              | show the live single-line spinner while commands run (default `true`). Set to `false` for CI or piped logs; each command's result is then printed as it finishes.                                                                                                                                                                                                      |
 | `worktree`                 | boolean              | run checks in an isolated git worktree                                                                                                                                                                                                                                                                                                                                 |
 | `worktree_copy_gitignored` | boolean or glob/list | copy gitignored files into the worktree. `true` copies all; a string or list of strings copies matching files only (e.g. `["config/master.key", ".env"]`). **Note:** globs must match top-level gitignored entries — files nested inside a fully-gitignored directory (e.g. `secrets/config/master.key` when `secrets/` is gitignored as a whole) will not be matched. |
@@ -177,15 +179,16 @@ Any other top-level key is ignored, with a warning naming the key.
 
 Each entry in `pre_run`, `parallel_run`, `post_run`, `post_run_success`, `post_run_failure`, `post_push_success`, `post_push_failure`, `cleanup`, and `fix` is a hash. `shell` is the only required key:
 
-| **key**            | **type** | **description**                                                                                    |
-| :----------------- | -------- | :------------------------------------------------------------------------------------------------- |
-| `shell`            | string   | **required.** the shell command to run                                                             |
-| `name`             | string   | label shown in the spinner and summary. Defaults to `shell`.                                       |
-| `if`               | string   | only run this command when the given shell command exits 0; otherwise it is reported as `SKIPPED`. |
-| `env`              | hash     | environment variables prefixed onto `shell` and `if` (e.g. `env: { RAILS_ENV: test }`)             |
-| `verbose`          | boolean  | print this command's output while it runs, overriding the global setting in either direction       |
-| `only_worktree`    | boolean  | only run this command when in worktree mode                                                        |
-| `only_no_worktree` | boolean  | only run this command when not in worktree mode                                                    |
+| **key**            | **type** | **description**                                                                                     |
+| :----------------- | -------- | :-------------------------------------------------------------------------------------------------- |
+| `shell`            | string   | **required.** the shell command to run                                                              |
+| `name`             | string   | label shown in the spinner and summary. Defaults to `shell`.                                        |
+| `if`               | string   | only run this command when the given shell command exits 0; otherwise it is reported as `SKIPPED`.  |
+| `env`              | hash     | environment variables prefixed onto `shell` and `if` (e.g. `env: { RAILS_ENV: test }`)              |
+| `verbose`          | boolean  | print this command's output while it runs, overriding the global setting in either direction        |
+| `only_worktree`    | boolean  | only run this command when in worktree mode                                                         |
+| `only_no_worktree` | boolean  | only run this command when not in worktree mode                                                     |
+| `fail_fast`        | boolean  | `parallel_run` only: whether this command's failure stops the others, overriding the global setting |
 
 Any other key is ignored, with a warning naming the key and the command.
 
@@ -280,6 +283,36 @@ cleanup:
   then `kill -9` after 5 seconds), and cleanup goes on to the next one.
 - Every cleanup command runs even if an earlier one fails. Failures are reported but don't change gpush's exit status.
 - `--skip` can't skip a cleanup command.
+
+### Fail-fast
+
+By default every `parallel_run` check runs to the end, so one run shows you every failure. With fail-fast, the first
+check to fail stops the others, the way a first [Ctrl-C](#ctrl-c) would:
+
+```yaml
+fail_fast: true # every parallel_run check
+
+parallel_run:
+  - name: rubocop
+    shell: bundle exec rubocop
+  - name: rspec
+    shell: bundle exec rspec
+    fail_fast: false # an rspec failure lets the others finish
+```
+
+- Whether a failing check stops the others is its own `fail_fast` when it has one, else the global one: `--fail-fast`
+  / `--no-fail-fast`, else `fail_fast` in the config. The flags only set the global value; a command's own key still
+  wins.
+- Only a FAILED check fires it. Skipped and interrupted checks never do, and once you've pressed Ctrl-C it doesn't
+  fire at all.
+- gpush says `rubocop failed — stopping the other checks (fail-fast)` and sends the other checks Ctrl-C. Checks still
+  in their `if` check don't start. Each stopped check shows `STOPPED (fail-fast: rubocop)`, and what it printed is
+  hidden; a check that exits 0 anyway shows as passed, and one whose failure gpush has already seen shows as FAILED.
+- The run then fails like any other: `《 Errors detected 》`, `post_run` and `post_run_failure`, exit 1.
+- A Ctrl-C while fail-fast is stopping the checks only says it is already stopping them. A second Ctrl-C force quits.
+- `fail_fast` is only allowed on `parallel_run` commands, the only ones that run side by side, and must be `true` or
+  `false`. Either mistake stops `gpush` before anything runs; subcommands don't check for it. `gpush run` ignores
+  `fail_fast`, and no subcommand takes the flags.
 
 ### Ctrl-C
 
