@@ -1,0 +1,56 @@
+#
+#   Nitid.co's strict RuboCop configuration
+#
+#   For projects where RuboCop owns all Ruby formatting — prettier must NOT run
+#   on Ruby files. Starts from RuboCop's defaults with every plugin and every
+#   pending cop on; loosen it in your project's .rubocop.yml as needed.
+#
+#   In your project's .rubocop.yml:
+#
+#     inherit_from:
+#       - https://raw.githubusercontent.com/nitidbit/gpush/main/nitid_linter_configs/rubocop_strict.yml
+#
+#   See nitid_linter_configs/README.md for setup, the required gems, and how to
+#   adopt it on an existing codebase.
+#
+
+plugins:
+  - rubocop-rails
+  - rubocop-rspec
+  - rubocop-rspec_rails
+  - rubocop-factory_bot
+  - rubocop-capybara
+  - rubocop-performance
+  - rubocop-rake
+  - rubocop-thread_safety
+
+require:
+  - rubocop-rails-accessibility
+
+inherit_mode:
+  merge:
+    - Exclude
+
+AllCops:
+  NewCops: enable
+  Exclude:
+    - "bin/**/*"
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/StringLiteralsInInterpolation:
+  EnforcedStyle: double_quotes
+
+Style/TrailingCommaInArguments:
+  EnforcedStyleForMultiline: diff_comma
+
+Style/TrailingCommaInArrayLiteral:
+  EnforcedStyleForMultiline: diff_comma
+
+Style/TrailingCommaInHashLiteral:
+  EnforcedStyleForMultiline: diff_comma
+
+# off by default in rubocop-thread_safety, so NewCops doesn't enable it
+ThreadSafety/EnvMutation:
+  Enabled: true
