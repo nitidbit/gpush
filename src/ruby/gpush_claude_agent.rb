@@ -49,9 +49,11 @@ module GpushClaudeAgent
   # when it reports no findings, so it follows the EXIT line.
   NO_FINDINGS_TRAILER = "No important findings."
 
-  # Claude Code prints this notice, e.g. "REVIEW.md wasn't followed: ...", when
-  # the review ran without the repo's guidance file.
-  GUIDANCE_NOT_FOLLOWED = /^(\S+\.md) wasn't followed\b.*$/
+  # /code-review has the model open its reply with this notice, e.g.
+  # "REVIEW.md wasn't followed: ...", when the session did not load the
+  # project's CLAUDE.md. Matched only on the first line, so review text that
+  # quotes it does not count.
+  GUIDANCE_NOT_FOLLOWED = /\A(\S+\.md) wasn['’]t followed\b.*\z/
 
   class << self
     # lead: slash-command line, e.g. "/code-review medium origin/main...HEAD"
@@ -77,7 +79,8 @@ module GpushClaudeAgent
     end
 
     def exit_code_from(output)
-      if (notice = output[GUIDANCE_NOT_FOLLOWED])
+      first_line = output.lstrip.lines.first.to_s.strip
+      if (notice = first_line[GUIDANCE_NOT_FOLLOWED])
         warn "ERROR: the review did not follow " \
                "#{Regexp.last_match(1)}, so it does not count. " \
                "Claude said: #{notice.strip.inspect}"
@@ -174,14 +177,14 @@ module GpushClaudeAgent
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        # Load no settings files (user, project or local), so the review starts
-        # from zero permissions and behaves identically on every machine.
-        # --allowedTools is additive: without this the review also inherits
-        # whatever the developer has already allowed — e.g. a stray
-        # "Bash(bundle exec rspec *)" in .claude/settings.local.json lets the
-        # reviewer run the test suite alongside gpush's own Rspec step.
+        # Load only the project's committed settings. --allowedTools is
+        # additive, so user and local settings would hand the review whatever
+        # the developer has already allowed, e.g. a stray
+        # "Bash(bundle exec rspec *)" in .claude/settings.local.json. The
+        # project source is needed for /code-review to load CLAUDE.md and
+        # follow REVIEW.md.
         "--setting-sources",
-        "",
+        "project",
         "--allowedTools",
         (allowed_tools + extra_tools).join(","),
       ]

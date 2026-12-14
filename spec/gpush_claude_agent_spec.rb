@@ -73,6 +73,25 @@ RSpec.describe GpushClaudeAgent do
       expect(code).to eq 2
     end
 
+    it "also spots the notice with a typographic apostrophe" do
+      code = nil
+      expect {
+        code =
+          described_class.exit_code_from(
+            "\nREVIEW.md wasn’t followed: no CLAUDE.md.\n\nEXIT 0\n",
+          )
+      }.to output(/did not follow REVIEW\.md/).to_stderr
+      expect(code).to eq 2
+    end
+
+    it "ignores the notice when the review only quotes it" do
+      expect(
+        described_class.exit_code_from(
+          "spec.rb:3 quotes it:\nREVIEW.md wasn't followed: x\n\nEXIT 0\n",
+        ),
+      ).to eq 0
+    end
+
     it "returns 3 and warns when the exit line is malformed" do
       code = nil
       expect {
@@ -90,11 +109,11 @@ RSpec.describe GpushClaudeAgent do
     end
 
     # Security-relevant: --allowedTools is additive on top of the developer's
-    # settings files, so without --setting-sources "" the review inherits their
-    # allow rules and can run anything they have ever approved.
-    it "loads no setting sources, so no local permissions are inherited" do
+    # settings files, so loading user or local settings would let the review
+    # run anything they have ever approved.
+    it "loads only project settings, so no personal permissions are inherited" do
       expect(command).to include("--setting-sources")
-      expect(command[command.index("--setting-sources") + 1]).to eq ""
+      expect(command[command.index("--setting-sources") + 1]).to eq "project"
     end
 
     it "grants only the read-only git commands" do
@@ -118,14 +137,14 @@ RSpec.describe GpushClaudeAgent do
       )
     end
 
-    it "still loads no setting sources when tools are added" do
+    it "still loads only project settings when tools are added" do
       command =
         described_class.claude_command(
           allowed_tools: described_class::DEFAULT_ALLOWED_TOOLS,
           extra_tools: ["Bash(anything*)"],
         )
 
-      expect(command[command.index("--setting-sources") + 1]).to eq ""
+      expect(command[command.index("--setting-sources") + 1]).to eq "project"
     end
   end
 end

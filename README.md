@@ -123,7 +123,7 @@ Reviews the branch diff — the `diff-branch` base to `HEAD` — with the Claude
 
 If the guidance file exists at the repository root, the review reads it and follows it — so your review conventions live in the repo, next to the code they apply to.
 
-The review loads no Claude settings files and inherits none of your local permissions. It can read the repo and run read-only git commands, nothing else. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
+The review loads only the project's committed Claude settings, so it reads CLAUDE.md and follows REVIEW.md, and inherits none of your personal or `settings.local.json` permissions. It can read the repo and run read-only git commands, plus anything the project's own `.claude/settings.json` allows. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
 
 `--effort=low|medium|high|xhigh|max` (default `medium`) tunes review depth. `--instructions=TEXT` and `--instructions-file=FILE` append extra guidance to the prompt in the order given; both are repeatable.
 
