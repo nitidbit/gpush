@@ -27,6 +27,24 @@ RSpec.describe GpushClaudeAgent do
       end
     end
 
+    it "joins non-ASCII parts read under a C locale" do
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "extra.md")
+        File.write(file, "Use — here.")
+        text = (+"and — here").force_encoding(Encoding::US_ASCII)
+
+        prompt =
+          described_class.build_prompt(
+            lead: "review — this",
+            guidance_file: "REVIEW.md",
+            instructions: [{ file: }, { text: }],
+          )
+
+        expect(prompt).to end_with("Use — here.\n\nand — here")
+        expect(prompt.encoding).to eq Encoding::UTF_8
+      end
+    end
+
     it "raises when an instructions file is missing" do
       expect {
         described_class.build_prompt(

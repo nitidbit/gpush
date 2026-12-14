@@ -83,7 +83,12 @@ module GpushClaudeAgent
         instructions.map do |part|
           part[:file] ? read_or_raise(part[:file]) : part[:text]
         end
-      [*parts, *additions].join("\n\n")
+      # Under a C locale, files and arguments arrive tagged US-ASCII; joining
+      # them with UTF-8 text raises on any non-ASCII byte.
+      [*parts, *additions].map do |part|
+          part.dup.force_encoding(Encoding::UTF_8).scrub
+        end
+        .join("\n\n")
     end
 
     def exit_code_from(output)
