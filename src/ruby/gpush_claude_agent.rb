@@ -45,6 +45,14 @@ module GpushClaudeAgent
     Nothing should follow the EXIT line.
   MD
 
+  # Claude Code's /code-review appends this line after the model's response
+  # when it reports no findings, so it follows the EXIT line.
+  NO_FINDINGS_TRAILER = "No important findings."
+
+  # Claude Code prints this notice, e.g. "REVIEW.md wasn't followed: ...", when
+  # the review ran without the repo's guidance file.
+  GUIDANCE_NOT_FOLLOWED = /^(\S+\.md) wasn't followed\b.*$/
+
   class << self
     # lead: slash-command line, e.g. "/code-review medium origin/main...HEAD"
     # guidance_file: e.g. "REVIEW.md" — mentioned so Claude reads it if present
@@ -69,13 +77,26 @@ module GpushClaudeAgent
     end
 
     def exit_code_from(output)
+      if (notice = output[GUIDANCE_NOT_FOLLOWED])
+        warn "ERROR: the review did not follow " \
+               "#{Regexp.last_match(1)}, so it does not count. " \
+               "Claude said: #{notice.strip.inspect}"
+        return 2
+      end
+
       # Claude sometimes appends a trailing code fence and/or blank lines after
-      # the EXIT line, despite being told not to. Step back past those so a
-      # stray ``` doesn't get mistaken for a malformed exit.
+      # the EXIT line, despite being told not to. Step back past those, and
+      # past NO_FINDINGS_TRAILER, so they aren't mistaken for a malformed exit.
       empty_line_or_code_fence = /\A`*\z/
       lines = output.lines
       i = lines.length - 1
-      i -= 1 while i >= 0 && lines[i].strip.match?(empty_line_or_code_fence)
+      while i >= 0 &&
+              (
+                lines[i].strip.match?(empty_line_or_code_fence) ||
+                  lines[i].strip == NO_FINDINGS_TRAILER
+              )
+        i -= 1
+      end
       # Guard i explicitly: lines[-1] would wrap to the last element, not nil.
       last_line = i >= 0 ? lines[i].strip : nil
       return Regexp.last_match(1).to_i if last_line =~ /\AEXIT ([012])\z/

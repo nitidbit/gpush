@@ -52,6 +52,27 @@ RSpec.describe GpushClaudeAgent do
       ).to eq 0
     end
 
+    it "ignores /code-review's no-findings line after the EXIT line" do
+      expect(
+        described_class.exit_code_from(
+          "review\n\nEXIT 0\n\nNo important findings.\n",
+        ),
+      ).to eq 0
+    end
+
+    it "returns 2 and warns when the review did not follow REVIEW.md" do
+      code = nil
+      expect {
+        code =
+          described_class.exit_code_from(
+            "REVIEW.md wasn't followed: this session doesn't load the " \
+              "project's CLAUDE.md, so it doesn't follow REVIEW.md either." \
+              "\n\nEXIT 0\n\nNo important findings.\n",
+          )
+      }.to output(/did not follow REVIEW\.md/).to_stderr
+      expect(code).to eq 2
+    end
+
     it "returns 3 and warns when the exit line is malformed" do
       code = nil
       expect {
