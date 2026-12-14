@@ -202,9 +202,11 @@ module GpushClaudeAgent
       output = String.new
       result_event = nil
 
+      # Run from the repo root: with no settings loaded, the review can read
+      # only files under its working directory.
       command =
         claude_command(allowed_tools:, extra_tools:, cli_args:) +
-          [{ err: %i[child out] }]
+          [{ err: %i[child out], chdir: GitHelper.git_root_dir }]
       IO.popen(command, "r+") do |io|
         io.write(prompt)
         io.close_write
