@@ -116,8 +116,9 @@ module GpushClaudeReview
           malformed output).
 
           --mode=code (default) runs gpush's own code review, with the
-          committed REVIEW.md and CLAUDE.md quoted in its prompt when present. --mode=security
-          runs /security-review and follows SECURITY.md when present.
+          committed REVIEW.md and CLAUDE.md quoted in its prompt when present.
+          --mode=security runs /security-review and follows SECURITY.md when
+          present.
 
           The review loads no Claude settings files and inherits none of your
           local permissions. It can read the repo and run read-only git
