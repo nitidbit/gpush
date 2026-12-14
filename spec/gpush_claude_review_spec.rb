@@ -6,7 +6,7 @@ require_relative "../src/ruby/gpush.rb"
 
 RSpec.describe GpushClaudeReview do
   describe ".build_prompt" do
-    it "invokes /code-review with the effort and ref range" do
+    it "asks for gpush's own code review of the ref range" do
       prompt =
         described_class.build_prompt(
           "origin/main",
@@ -15,10 +15,36 @@ RSpec.describe GpushClaudeReview do
           instructions: [],
         )
 
-      expect(prompt).to start_with("/code-review medium origin/main...HEAD")
-      expect(prompt).to include("If REVIEW.md exists")
+      expect(prompt).to start_with(
+        "Review the changes in origin/main...HEAD in this repository",
+      )
+      expect(prompt).not_to include("/code-review")
       expect(prompt).to include(described_class::DO_NOT_LINT)
       expect(prompt).to end_with("Nothing should follow the EXIT line.")
+    end
+
+    it "puts the repo's REVIEW.md in the code review prompt" do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, "REVIEW.md"), "Flag every N+1 query.")
+        allow(GitHelper).to receive(:git_root_dir).and_return(dir)
+
+        prompt = described_class.build_prompt("origin/main", mode: "code")
+
+        expect(prompt).to include(
+          "----- BEGIN REVIEW.md -----\nFlag every N+1 query.\n" \
+            "----- END REVIEW.md -----",
+        )
+      end
+    end
+
+    it "leaves REVIEW.md out of the prompt when the repo has none" do
+      Dir.mktmpdir do |dir|
+        allow(GitHelper).to receive(:git_root_dir).and_return(dir)
+
+        prompt = described_class.build_prompt("origin/main", mode: "code")
+
+        expect(prompt).not_to include("BEGIN REVIEW.md")
+      end
     end
 
     it "invokes /security-review with the effort and ref range" do
@@ -49,7 +75,6 @@ RSpec.describe GpushClaudeReview do
             instructions: [{ text: "first" }, { file: }, { text: "last" }],
           )
 
-        expect(prompt).to start_with("/code-review low origin/main...HEAD")
         expect(prompt).to end_with("first\n\ncheck the schema\n\nlast")
       end
     end

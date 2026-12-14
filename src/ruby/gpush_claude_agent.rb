@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "exit_helper"
+require_relative "git_helper"
 require_relative "gpush_changed_files"
 require_relative "gpush_claude_cli"
 require_relative "gpush_error"
@@ -49,27 +50,26 @@ module GpushClaudeAgent
   # when it reports no findings, so it follows the EXIT line.
   NO_FINDINGS_TRAILER = "No important findings."
 
-  # /code-review has the model open its reply with this notice, e.g.
-  # "REVIEW.md wasn't followed: ...", when the session did not load the
-  # project's CLAUDE.md. Matched only on the first line, so review text that
-  # quotes it does not count.
-  GUIDANCE_NOT_FOLLOWED = /\A(\S+\.md) wasn['’]t followed\b.*\z/
-
   class << self
-    # lead: slash-command line, e.g. "/code-review medium origin/main...HEAD"
+    # lead: the review request, e.g. "/security-review medium origin/main...HEAD"
     # guidance_file: e.g. "REVIEW.md" — mentioned so Claude reads it if present
+    # inline_guidance: put the guidance file's contents in the prompt instead
     # extra_sections: skill-specific paragraphs (lint exclusion, etc.)
     # instructions: [{ file: }, { text: }, ...] from --instructions*
     def build_prompt(
       lead:,
       guidance_file:,
+      inline_guidance: false,
       instructions: [],
       extra_sections: []
     )
-      parts = [lead, <<~MD.strip, *extra_sections, EXIT_INSTRUCTIONS]
-          If #{guidance_file} exists at the repository root, read it and follow its
-          guidance for this review.
-        MD
+      guidance =
+        (inline_guidance ? inlined_guidance(guidance_file) : <<~MD.strip)
+            If #{guidance_file} exists at the repository root, read it and follow its
+            guidance for this review.
+          MD
+
+      parts = [lead, guidance, *extra_sections, EXIT_INSTRUCTIONS].compact
 
       additions =
         instructions.map do |part|
@@ -79,22 +79,6 @@ module GpushClaudeAgent
     end
 
     def exit_code_from(output)
-      code = exit_line_code(output)
-      first_line = output.lstrip.lines.first.to_s.strip
-      notice = first_line[GUIDANCE_NOT_FOLLOWED] or return code
-
-      if code == 1
-        warn "WARNING: the review did not follow #{Regexp.last_match(1)}. " \
-               "Claude said: #{notice.inspect}"
-        return 1
-      end
-      warn "ERROR: the review did not follow " \
-             "#{Regexp.last_match(1)}, so it does not count. " \
-             "Claude said: #{notice.inspect}"
-      2
-    end
-
-    def exit_line_code(output)
       # Claude sometimes appends a trailing code fence and/or blank lines after
       # the EXIT line, despite being told not to. Step back past those, and
       # past NO_FINDINGS_TRAILER, so they aren't mistaken for a malformed exit.
@@ -149,7 +133,8 @@ module GpushClaudeAgent
       args:,
       options:,
       usage:,
-      allowed_tools: DEFAULT_ALLOWED_TOOLS
+      allowed_tools: DEFAULT_ALLOWED_TOOLS,
+      cli_args: []
     )
       if args.any?
         puts "Unexpected argument(s): #{args.join(", ")}"
@@ -171,13 +156,14 @@ module GpushClaudeAgent
         prompt: yield(base_ref),
         allowed_tools:,
         extra_tools: options[:allowed_tools] || [],
+        cli_args:,
       )
     end
 
     # extra_tools comes from --allowed-tools, i.e. from gpushrc.yml or the
     # command line — both committed or explicit, never the developer's local
     # settings, so the review stays reproducible across machines.
-    def claude_command(allowed_tools:, extra_tools: [])
+    def claude_command(allowed_tools:, extra_tools: [], cli_args: [])
       [
         "claude",
         "--print",
@@ -185,31 +171,39 @@ module GpushClaudeAgent
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        # Load only the project's committed settings. --allowedTools is
-        # additive, so user and local settings would hand the review whatever
-        # the developer has already allowed, e.g. a stray
-        # "Bash(bundle exec rspec *)" in .claude/settings.local.json. The
-        # project source is needed for /code-review to load CLAUDE.md and
-        # follow REVIEW.md. Its allow rules do apply to the review; its hooks
-        # do not.
+        # Load no settings files (user, project or local), so the review starts
+        # from zero permissions and behaves identically on every machine.
+        # --allowedTools is additive: without this the review also inherits
+        # whatever the developer has already allowed — e.g. a stray
+        # "Bash(bundle exec rspec *)" in .claude/settings.local.json lets the
+        # reviewer run the test suite alongside gpush's own Rspec step. The
+        # project source would also hand the branch under review control of
+        # its own reviewer.
         "--setting-sources",
-        "project",
-        "--settings",
-        '{"disableAllHooks":true}',
+        "",
+        # With no project settings, CLAUDE.md loads only from --add-dir
+        # directories, and only with CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD
+        # set (see run).
+        "--add-dir",
+        GitHelper.git_root_dir,
+        *cli_args,
         "--allowedTools",
         (allowed_tools + extra_tools).join(","),
       ]
     end
 
-    def run(prompt:, allowed_tools:, extra_tools: [])
+    def run(prompt:, allowed_tools:, extra_tools: [], cli_args: [])
       # Stream agent output as it arrives, in order, ahead of any output below.
       $stdout.sync = true
 
       output = String.new
       result_event = nil
 
-      command =
-        claude_command(allowed_tools:, extra_tools:) + [{ err: %i[child out] }]
+      command = [
+        { "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD" => "1" },
+        *claude_command(allowed_tools:, extra_tools:, cli_args:),
+        { err: %i[child out] },
+      ]
       IO.popen(command, "r+") do |io|
         io.write(prompt)
         io.close_write
@@ -253,11 +247,26 @@ module GpushClaudeAgent
 
       puts # ensure newline after streaming
       # The streamed text covers every message of the run, joined with no
-      # separator; the result event holds only the final reply.
-      ExitHelper.exit(exit_code_from(final_reply || output))
+      # separator; the result event holds only the final reply, unless that
+      # is a trailer sent on its own.
+      reply = final_reply&.match?(/^EXIT [012]\s*$/) ? final_reply : output
+      ExitHelper.exit(exit_code_from(reply))
     end
 
     private
+
+    def inlined_guidance(guidance_file)
+      path = File.join(GitHelper.git_root_dir, guidance_file)
+      return unless File.file?(path)
+
+      <<~MD.strip
+        Follow this repository's #{guidance_file}, quoted between the markers:
+
+        ----- BEGIN #{guidance_file} -----
+        #{File.read(path).strip}
+        ----- END #{guidance_file} -----
+      MD
+    end
 
     def read_or_raise(path)
       File.read(path)

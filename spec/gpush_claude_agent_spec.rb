@@ -60,45 +60,12 @@ RSpec.describe GpushClaudeAgent do
       ).to eq 0
     end
 
-    it "returns 2 and warns when the review did not follow REVIEW.md" do
-      code = nil
-      expect {
-        code =
-          described_class.exit_code_from(
-            "REVIEW.md wasn't followed: this session doesn't load the " \
-              "project's CLAUDE.md, so it doesn't follow REVIEW.md either." \
-              "\n\nEXIT 0\n\nNo important findings.\n",
-          )
-      }.to output(/did not follow REVIEW\.md/).to_stderr
-      expect(code).to eq 2
-    end
-
-    it "keeps a rejection when the review did not follow REVIEW.md" do
-      code = nil
-      expect {
-        code =
-          described_class.exit_code_from(
-            "REVIEW.md wasn't followed: x\n\nfindings\n\nEXIT 1\n",
-          )
-      }.to output(/WARNING: the review did not follow REVIEW\.md/).to_stderr
-      expect(code).to eq 1
-    end
-
-    it "also spots the notice with a typographic apostrophe" do
-      code = nil
-      expect {
-        code =
-          described_class.exit_code_from(
-            "\nREVIEW.md wasn’t followed: no CLAUDE.md.\n\nEXIT 0\n",
-          )
-      }.to output(/did not follow REVIEW\.md/).to_stderr
-      expect(code).to eq 2
-    end
-
-    it "ignores the notice when the review only quotes it" do
+    it "ignores /code-review's REVIEW.md notice above the review" do
       expect(
         described_class.exit_code_from(
-          "spec.rb:3 quotes it:\nREVIEW.md wasn't followed: x\n\nEXIT 0\n",
+          "REVIEW.md wasn't followed: this session doesn't load the " \
+            "project's CLAUDE.md, so it doesn't follow REVIEW.md either." \
+            "\n\nEXIT 0\n",
         ),
       ).to eq 0
     end
@@ -120,16 +87,16 @@ RSpec.describe GpushClaudeAgent do
     end
 
     # Security-relevant: --allowedTools is additive on top of the developer's
-    # settings files, so loading user or local settings would let the review
-    # run anything they have ever approved.
-    it "loads only project settings, so no personal permissions are inherited" do
+    # settings files, so without --setting-sources "" the review inherits their
+    # allow rules and can run anything they have ever approved.
+    it "loads no setting sources, so no local permissions are inherited" do
       expect(command).to include("--setting-sources")
-      expect(command[command.index("--setting-sources") + 1]).to eq "project"
+      expect(command[command.index("--setting-sources") + 1]).to eq ""
     end
 
-    it "runs no hooks from the project's settings" do
-      expect(command[command.index("--settings") + 1]).to eq(
-        '{"disableAllHooks":true}',
+    it "adds the repo root, so its CLAUDE.md can load without settings" do
+      expect(command[command.index("--add-dir") + 1]).to eq(
+        GitHelper.git_root_dir,
       )
     end
 
@@ -154,14 +121,14 @@ RSpec.describe GpushClaudeAgent do
       )
     end
 
-    it "still loads only project settings when tools are added" do
+    it "still loads no setting sources when tools are added" do
       command =
         described_class.claude_command(
           allowed_tools: described_class::DEFAULT_ALLOWED_TOOLS,
           extra_tools: ["Bash(anything*)"],
         )
 
-      expect(command[command.index("--setting-sources") + 1]).to eq "project"
+      expect(command[command.index("--setting-sources") + 1]).to eq ""
     end
   end
 end

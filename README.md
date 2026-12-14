@@ -116,14 +116,14 @@ back.
 
 Reviews the branch diff — the `diff-branch` base to `HEAD` — with the Claude CLI, streaming the review to your terminal and exiting non-zero on blocking findings, so it works as a `parallel_run` check like any other.
 
-| mode                    | skill              | per-repo guidance |
+| mode                    | review             | per-repo guidance |
 | :---------------------- | :----------------- | :---------------- |
-| `--mode=code` (default) | `/code-review`     | `REVIEW.md`       |
+| `--mode=code` (default) | gpush's own prompt | `REVIEW.md`       |
 | `--mode=security`       | `/security-review` | `SECURITY.md`     |
 
-If the guidance file exists at the repository root, the review reads it and follows it — so your review conventions live in the repo, next to the code they apply to.
+If the guidance file exists at the repository root, the review follows it — so your review conventions live in the repo, next to the code they apply to. The code review puts `REVIEW.md` in its prompt. It doesn't use Claude Code's `/code-review`, which follows `REVIEW.md` only when the session loads the project's Claude settings.
 
-The review loads only the project's committed Claude settings, so it loads the project's CLAUDE.md and follows REVIEW.md, and inherits none of your personal or `settings.local.json` permissions. It can read the repo and run read-only git commands, plus anything the project's own `.claude/settings.json` allows. The project's hooks don't run during the review. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
+The review loads no Claude settings files and inherits none of your local permissions. It can read the repo and run read-only git commands, nothing else. It still loads the repo's CLAUDE.md. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
 
 `--effort=low|medium|high|xhigh|max` (default `medium`) tunes review depth. `--instructions=TEXT` and `--instructions-file=FILE` append extra guidance to the prompt in the order given; both are repeatable.
 
