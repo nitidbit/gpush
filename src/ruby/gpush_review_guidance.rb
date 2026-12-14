@@ -7,7 +7,8 @@ require_relative "git_helper"
 
 # The committed CLAUDE.md and review guidance file, quoted for a review prompt.
 module GpushReviewGuidance
-  # Claude Code's own limit on nested CLAUDE.md @imports.
+  # Claude Code's own limit on nested CLAUDE.md @imports; also caps symlink
+  # hops.
   MAX_IMPORT_DEPTH = 5
 
   class << self
@@ -65,15 +66,23 @@ module GpushReviewGuidance
       path unless path == ".." || path.start_with?("../")
     end
 
-    def committed_file(path)
+    # Follows symlinks that stay inside the repo; git show prints a symlink's
+    # target path, not the file it points to.
+    def committed_file(path, hops = 0)
+      text = git("show", "HEAD:#{path}") or return
+      unless git("ls-tree", "HEAD", "--", path)&.start_with?("120000")
+        return text
+      end
+      return if hops >= MAX_IMPORT_DEPTH
+
+      target = repo_path(path, text.strip)
+      committed_file(target, hops + 1) if target
+    end
+
+    def git(*)
       stdout, _stderr, status =
-        Open3.capture3(
-          "git",
-          "show",
-          "HEAD:#{path}",
-          chdir: GitHelper.git_root_dir,
-        )
-      stdout if status.success?
+        Open3.capture3("git", *, chdir: GitHelper.git_root_dir)
+      stdout.force_encoding(Encoding::UTF_8).scrub if status.success?
     end
   end
 end

@@ -94,6 +94,51 @@ RSpec.describe GpushClaudeReview do
       end
     end
 
+    it "follows a committed symlink that stays inside the repo" do
+      in_repo({ "AGENTS.md" => "Agent rules." }) do
+        Dir.chdir(GitHelper.git_root_dir) do
+          File.symlink("AGENTS.md", "CLAUDE.md")
+          File.symlink("../../etc/passwd", "REVIEW.md")
+          system("git", "add", "-A", exception: true)
+          system(
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "links",
+            exception: true,
+          )
+        end
+
+        prompt = described_class.build_prompt("origin/main", mode: "code")
+
+        expect(section(prompt, "CLAUDE.md")).to eq "Agent rules."
+        expect(prompt).not_to include("BEGIN REVIEW.md")
+      end
+    end
+
+    it "reads non-ASCII guidance under a C locale" do
+      in_repo({ "CLAUDE.md" => "Use — for ranges.\n@AGENTS.md" }) do
+        prompt = nil
+        with_c_locale do
+          prompt = described_class.build_prompt("origin/main", mode: "code")
+        end
+
+        expect(section(prompt, "CLAUDE.md")).to start_with("Use — for ranges.")
+      end
+    end
+
+    def with_c_locale
+      saved = Encoding.default_external
+      Encoding.default_external = Encoding::US_ASCII
+      yield
+    ensure
+      Encoding.default_external = saved
+    end
+
     it "leaves the guidance out when the repo has none" do
       in_repo({ "app.rb" => "" }) do
         prompt = described_class.build_prompt("origin/main", mode: "code")
