@@ -27,8 +27,8 @@ module GpushClaudeReview
   # REVIEW.md when the session loads the project's settings, which would let
   # the branch under review set its reviewer's permissions.
   CODE_REVIEW = <<~MD.strip.freeze
-    Review the changes in %<range>s in this repository for bugs. Run
-    `git diff %<range>s` to see them, and read whatever surrounding code
+    Review the changes in %{range} in this repository for bugs. Run
+    `git diff %{range}` to see them, and read whatever surrounding code
     you need to judge them. Do not change any file.
 
     Report only bugs this change adds or makes worse. Check each one against
