@@ -94,12 +94,6 @@ RSpec.describe GpushClaudeAgent do
       expect(command[command.index("--setting-sources") + 1]).to eq ""
     end
 
-    it "adds the repo root, so its CLAUDE.md can load without settings" do
-      expect(command[command.index("--add-dir") + 1]).to eq(
-        GitHelper.git_root_dir,
-      )
-    end
-
     it "grants only the read-only git commands" do
       expect(command[command.index("--allowedTools") + 1]).to eq(
         "Bash(git diff*),Bash(git log*),Bash(git show*)",

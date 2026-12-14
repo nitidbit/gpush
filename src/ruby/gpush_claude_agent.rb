@@ -2,7 +2,7 @@
 
 require "json"
 require_relative "exit_helper"
-require_relative "git_helper"
+require_relative "gpush_review_guidance"
 require_relative "gpush_changed_files"
 require_relative "gpush_claude_cli"
 require_relative "gpush_error"
@@ -24,11 +24,12 @@ module GpushClaudeAgent
     "Bash(git show*)",
   ].freeze
 
-  # claude_command passes --setting-sources, which older CLIs do not know. They
-  # would fail with an opaque "unknown option" error part-way through a gpush
-  # run, so check up front instead. 2.1.1 is the oldest release confirmed to
-  # support the flag; lower this if an older one is verified.
-  MINIMUM_CLAUDE_VERSION = "2.1.1"
+  # claude_command passes --setting-sources and --effort, which older CLIs do
+  # not know. They would fail with an opaque "unknown option" error part-way
+  # through a gpush run, so check up front instead. 2.1.113 is the oldest
+  # release confirmed to take --effort with every level, xhigh included; lower
+  # this if an older one is verified.
+  MINIMUM_CLAUDE_VERSION = "2.1.113"
 
   # Trailing prompt block every review shares: terminal formatting + the EXIT
   # line gpush parses for its exit status.
@@ -53,7 +54,8 @@ module GpushClaudeAgent
   class << self
     # lead: the review request, e.g. "/security-review medium origin/main...HEAD"
     # guidance_file: e.g. "REVIEW.md" — mentioned so Claude reads it if present
-    # inline_guidance: put the guidance file's contents in the prompt instead
+    # inline_guidance: put the committed CLAUDE.md and guidance file in the
+    #   prompt instead
     # extra_sections: skill-specific paragraphs (lint exclusion, etc.)
     # instructions: [{ file: }, { text: }, ...] from --instructions*
     def build_prompt(
@@ -64,10 +66,16 @@ module GpushClaudeAgent
       extra_sections: []
     )
       guidance =
-        (inline_guidance ? inlined_guidance(guidance_file) : <<~MD.strip)
+        (
+          if inline_guidance
+            GpushReviewGuidance.quoted_files(guidance_file)
+          else
+            <<~MD.strip
             If #{guidance_file} exists at the repository root, read it and follow its
             guidance for this review.
           MD
+          end
+        )
 
       parts = [lead, guidance, *extra_sections, EXIT_INSTRUCTIONS].compact
 
@@ -181,11 +189,6 @@ module GpushClaudeAgent
         # its own reviewer.
         "--setting-sources",
         "",
-        # With no project settings, CLAUDE.md loads only from --add-dir
-        # directories, and only with CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD
-        # set (see run).
-        "--add-dir",
-        GitHelper.git_root_dir,
         *cli_args,
         "--allowedTools",
         (allowed_tools + extra_tools).join(","),
@@ -199,11 +202,9 @@ module GpushClaudeAgent
       output = String.new
       result_event = nil
 
-      command = [
-        { "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD" => "1" },
-        *claude_command(allowed_tools:, extra_tools:, cli_args:),
-        { err: %i[child out] },
-      ]
+      command =
+        claude_command(allowed_tools:, extra_tools:, cli_args:) +
+          [{ err: %i[child out] }]
       IO.popen(command, "r+") do |io|
         io.write(prompt)
         io.close_write
@@ -254,19 +255,6 @@ module GpushClaudeAgent
     end
 
     private
-
-    def inlined_guidance(guidance_file)
-      path = File.join(GitHelper.git_root_dir, guidance_file)
-      return unless File.file?(path)
-
-      <<~MD.strip
-        Follow this repository's #{guidance_file}, quoted between the markers:
-
-        ----- BEGIN #{guidance_file} -----
-        #{File.read(path).strip}
-        ----- END #{guidance_file} -----
-      MD
-    end
 
     def read_or_raise(path)
       File.read(path)

@@ -121,9 +121,9 @@ Reviews the branch diff — the `diff-branch` base to `HEAD` — with the Claude
 | `--mode=code` (default) | gpush's own prompt | `REVIEW.md`       |
 | `--mode=security`       | `/security-review` | `SECURITY.md`     |
 
-If the guidance file exists at the repository root, the review follows it — so your review conventions live in the repo, next to the code they apply to. The code review puts `REVIEW.md` in its prompt. It doesn't use Claude Code's `/code-review`, which follows `REVIEW.md` only when the session loads the project's Claude settings.
+If the guidance file exists at the repository root, the review follows it — so your review conventions live in the repo, next to the code they apply to. The code review quotes the committed `REVIEW.md` and `CLAUDE.md` (with the `@` imports it makes of other committed files) in its prompt, read from `HEAD`. It doesn't use Claude Code's `/code-review`, which follows `REVIEW.md` only when the session loads the project's Claude settings.
 
-The review loads no Claude settings files and inherits none of your local permissions. It can read the repo and run read-only git commands, nothing else. It still loads the repo's CLAUDE.md. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
+The review loads no Claude settings files and inherits none of your local permissions. It can read the repo and run read-only git commands, nothing else. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
 
 `--effort=low|medium|high|xhigh|max` (default `medium`) tunes review depth. `--instructions=TEXT` and `--instructions-file=FILE` append extra guidance to the prompt in the order given; both are repeatable.
 

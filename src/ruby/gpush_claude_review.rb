@@ -44,8 +44,8 @@ module GpushClaudeReview
     trigger is rare, or `nit` for a minor issue that harms nobody. Category
     is a short kebab-case word such as correctness or security; use
     review-md for a break of a REVIEW.md rule. If nothing qualifies, write
-    exactly `(none)`. Write nothing else besides the findings: no summary
-    and no counts.
+    `(none)` in place of the findings. Write nothing else besides the
+    findings and the EXIT line that follows them: no summary and no counts.
 
     EXIT 0 when there are no important findings; nits alone do not block.
   MD
@@ -115,16 +115,15 @@ module GpushClaudeReview
           (reported by Claude), 3 no usable EXIT line (CLI failure, quota, or
           malformed output).
 
-          --mode=code (default) runs gpush's own code review, with REVIEW.md
-          from the repository root in its prompt when present. --mode=security
+          --mode=code (default) runs gpush's own code review, with the
+          committed REVIEW.md and CLAUDE.md quoted in its prompt when present. --mode=security
           runs /security-review and follows SECURITY.md when present.
 
           The review loads no Claude settings files and inherits none of your
           local permissions. It can read the repo and run read-only git
-          commands, nothing else. It still loads the repo's CLAUDE.md. A
-          project that needs more can grant it with --allowed-tools in
-          gpushrc.yml, where the grant is committed and so applies identically
-          for everyone.
+          commands, nothing else. A project that needs more can grant it with
+          --allowed-tools in gpushrc.yml, where the grant is committed and so
+          applies identically for everyone.
 
           Use --effort to tune review depth. The --instructions/--instructions-file
           options append extra guidance to the prompt, in the order given, and are
