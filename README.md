@@ -116,12 +116,12 @@ back.
 
 Reviews the branch diff — the `diff-branch` base to `HEAD` — with the Claude CLI, streaming the review to your terminal and exiting non-zero on blocking findings, so it works as a `parallel_run` check like any other.
 
-| mode                    | skill              | per-repo guidance |
+| mode                    | review             | per-repo guidance |
 | :---------------------- | :----------------- | :---------------- |
-| `--mode=code` (default) | `/code-review`     | `REVIEW.md`       |
+| `--mode=code` (default) | gpush's own prompt | `REVIEW.md`       |
 | `--mode=security`       | `/security-review` | `SECURITY.md`     |
 
-If the guidance file exists at the repository root, the review reads it and follows it — so your review conventions live in the repo, next to the code they apply to.
+If the guidance file exists at the repository root, the review follows it — so your review conventions live in the repo, next to the code they apply to. The code review quotes the committed `REVIEW.md` and `CLAUDE.md` (with the `@` imports it makes of other committed files) in its prompt, read from `HEAD`. It doesn't use Claude Code's `/code-review`, which follows `REVIEW.md` only when the session loads the project's Claude settings.
 
 The review loads no Claude settings files and inherits none of your local permissions. It can read the repo and run read-only git commands, nothing else. A project that needs more can grant it with `--allowed-tools` in `gpushrc.yml`, where the grant is committed and so applies identically for everyone.
 

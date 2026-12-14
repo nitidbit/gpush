@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "exit_helper"
+require_relative "gpush_review_guidance"
 require_relative "gpush_changed_files"
 require_relative "gpush_claude_cli"
 require_relative "gpush_error"
@@ -23,11 +24,12 @@ module GpushClaudeAgent
     "Bash(git show*)",
   ].freeze
 
-  # claude_command passes --setting-sources, which older CLIs do not know. They
-  # would fail with an opaque "unknown option" error part-way through a gpush
-  # run, so check up front instead. 2.1.1 is the oldest release confirmed to
-  # support the flag; lower this if an older one is verified.
-  MINIMUM_CLAUDE_VERSION = "2.1.1"
+  # claude_command passes --setting-sources and --effort, which older CLIs do
+  # not know. They would fail with an opaque "unknown option" error part-way
+  # through a gpush run, so check up front instead. 2.1.113 is the oldest
+  # release confirmed to take --effort with every level, xhigh included; lower
+  # this if an older one is verified.
+  MINIMUM_CLAUDE_VERSION = "2.1.113"
 
   # Trailing prompt block every review shares: terminal formatting + the EXIT
   # line gpush parses for its exit status.
@@ -45,37 +47,64 @@ module GpushClaudeAgent
     Nothing should follow the EXIT line.
   MD
 
+  # Claude Code's /code-review appends this line after the model's response
+  # when it reports no findings, so it follows the EXIT line.
+  NO_FINDINGS_TRAILER = "No important findings."
+
   class << self
-    # lead: slash-command line, e.g. "/code-review medium origin/main...HEAD"
+    # lead: the review request, e.g. "/security-review medium origin/main...HEAD"
     # guidance_file: e.g. "REVIEW.md" — mentioned so Claude reads it if present
+    # inline_guidance: put the committed CLAUDE.md and guidance file in the
+    #   prompt instead
     # extra_sections: skill-specific paragraphs (lint exclusion, etc.)
     # instructions: [{ file: }, { text: }, ...] from --instructions*
     def build_prompt(
       lead:,
       guidance_file:,
+      inline_guidance: false,
       instructions: [],
       extra_sections: []
     )
-      parts = [lead, <<~MD.strip, *extra_sections, EXIT_INSTRUCTIONS]
-          If #{guidance_file} exists at the repository root, read it and follow its
-          guidance for this review.
-        MD
+      guidance =
+        (
+          if inline_guidance
+            GpushReviewGuidance.quoted_files(guidance_file)
+          else
+            <<~MD.strip
+            If #{guidance_file} exists at the repository root, read it and follow its
+            guidance for this review.
+          MD
+          end
+        )
+
+      parts = [lead, guidance, *extra_sections, EXIT_INSTRUCTIONS].compact
 
       additions =
         instructions.map do |part|
           part[:file] ? read_or_raise(part[:file]) : part[:text]
         end
-      [*parts, *additions].join("\n\n")
+      # Under a C locale, files and arguments arrive tagged US-ASCII; joining
+      # them with UTF-8 text raises on any non-ASCII byte.
+      [*parts, *additions].map do |part|
+          part.dup.force_encoding(Encoding::UTF_8).scrub
+        end
+        .join("\n\n")
     end
 
     def exit_code_from(output)
       # Claude sometimes appends a trailing code fence and/or blank lines after
-      # the EXIT line, despite being told not to. Step back past those so a
-      # stray ``` doesn't get mistaken for a malformed exit.
+      # the EXIT line, despite being told not to. Step back past those, and
+      # past NO_FINDINGS_TRAILER, so they aren't mistaken for a malformed exit.
       empty_line_or_code_fence = /\A`*\z/
       lines = output.lines
       i = lines.length - 1
-      i -= 1 while i >= 0 && lines[i].strip.match?(empty_line_or_code_fence)
+      while i >= 0 &&
+              (
+                lines[i].strip.match?(empty_line_or_code_fence) ||
+                  lines[i].strip == NO_FINDINGS_TRAILER
+              )
+        i -= 1
+      end
       # Guard i explicitly: lines[-1] would wrap to the last element, not nil.
       last_line = i >= 0 ? lines[i].strip : nil
       return Regexp.last_match(1).to_i if last_line =~ /\AEXIT ([012])\z/
@@ -117,7 +146,8 @@ module GpushClaudeAgent
       args:,
       options:,
       usage:,
-      allowed_tools: DEFAULT_ALLOWED_TOOLS
+      allowed_tools: DEFAULT_ALLOWED_TOOLS,
+      cli_args: []
     )
       if args.any?
         puts "Unexpected argument(s): #{args.join(", ")}"
@@ -139,13 +169,14 @@ module GpushClaudeAgent
         prompt: yield(base_ref),
         allowed_tools:,
         extra_tools: options[:allowed_tools] || [],
+        cli_args:,
       )
     end
 
     # extra_tools comes from --allowed-tools, i.e. from gpushrc.yml or the
     # command line — both committed or explicit, never the developer's local
     # settings, so the review stays reproducible across machines.
-    def claude_command(allowed_tools:, extra_tools: [])
+    def claude_command(allowed_tools:, extra_tools: [], cli_args: [])
       [
         "claude",
         "--print",
@@ -158,23 +189,29 @@ module GpushClaudeAgent
         # --allowedTools is additive: without this the review also inherits
         # whatever the developer has already allowed — e.g. a stray
         # "Bash(bundle exec rspec *)" in .claude/settings.local.json lets the
-        # reviewer run the test suite alongside gpush's own Rspec step.
+        # reviewer run the test suite alongside gpush's own Rspec step. The
+        # project source would also hand the branch under review control of
+        # its own reviewer.
         "--setting-sources",
         "",
+        *cli_args,
         "--allowedTools",
         (allowed_tools + extra_tools).join(","),
       ]
     end
 
-    def run(prompt:, allowed_tools:, extra_tools: [])
+    def run(prompt:, allowed_tools:, extra_tools: [], cli_args: [])
       # Stream agent output as it arrives, in order, ahead of any output below.
       $stdout.sync = true
 
       output = String.new
       result_event = nil
 
+      # Run from the repo root: with no settings loaded, the review can read
+      # only files under its working directory.
       command =
-        claude_command(allowed_tools:, extra_tools:) + [{ err: %i[child out] }]
+        claude_command(allowed_tools:, extra_tools:, cli_args:) +
+          [{ err: %i[child out], chdir: GitHelper.git_root_dir }]
       IO.popen(command, "r+") do |io|
         io.write(prompt)
         io.close_write
@@ -204,10 +241,12 @@ module GpushClaudeAgent
 
       # If nothing streamed (no text_delta events), fall back to the final result
       # text so the agent output is always printed.
-      if output.strip.empty? && result_event &&
-           result_event["result"].is_a?(String)
-        print result_event["result"]
-        output << result_event["result"]
+      final_reply = result_event&.dig("result")
+      final_reply = nil unless final_reply.is_a?(String) &&
+        !final_reply.strip.empty?
+      if output.strip.empty? && final_reply
+        print final_reply
+        output << final_reply
       end
 
       # Claude never got to print an EXIT line (quota, crash, signal, …).
@@ -215,7 +254,11 @@ module GpushClaudeAgent
       ExitHelper.exit(3) unless status.success?
 
       puts # ensure newline after streaming
-      ExitHelper.exit(exit_code_from(output))
+      # The streamed text covers every message of the run, joined with no
+      # separator; the result event holds only the final reply, unless that
+      # is a trailer sent on its own.
+      reply = final_reply&.match?(/^EXIT [012]\s*$/) ? final_reply : output
+      ExitHelper.exit(exit_code_from(reply))
     end
 
     private

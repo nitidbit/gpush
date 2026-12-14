@@ -27,6 +27,24 @@ RSpec.describe GpushClaudeAgent do
       end
     end
 
+    it "joins non-ASCII parts read under a C locale" do
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "extra.md")
+        File.write(file, "Use — here.")
+        text = (+"and — here").force_encoding(Encoding::US_ASCII)
+
+        prompt =
+          described_class.build_prompt(
+            lead: "review — this",
+            guidance_file: "REVIEW.md",
+            instructions: [{ file: }, { text: }],
+          )
+
+        expect(prompt).to end_with("Use — here.\n\nand — here")
+        expect(prompt.encoding).to eq Encoding::UTF_8
+      end
+    end
+
     it "raises when an instructions file is missing" do
       expect {
         described_class.build_prompt(
@@ -49,6 +67,24 @@ RSpec.describe GpushClaudeAgent do
       expect(described_class.exit_code_from("review\nEXIT 1\n```\n")).to eq 1
       expect(
         described_class.exit_code_from("review\nEXIT 0\n\n```\n\n"),
+      ).to eq 0
+    end
+
+    it "ignores /code-review's no-findings line after the EXIT line" do
+      expect(
+        described_class.exit_code_from(
+          "review\n\nEXIT 0\n\nNo important findings.\n",
+        ),
+      ).to eq 0
+    end
+
+    it "ignores /code-review's REVIEW.md notice above the review" do
+      expect(
+        described_class.exit_code_from(
+          "REVIEW.md wasn't followed: this session doesn't load the " \
+            "project's CLAUDE.md, so it doesn't follow REVIEW.md either." \
+            "\n\nEXIT 0\n",
+        ),
       ).to eq 0
     end
 

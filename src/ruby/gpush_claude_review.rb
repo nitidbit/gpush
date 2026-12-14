@@ -5,10 +5,9 @@ require_relative "exit_helper"
 require_relative "help_text"
 
 module GpushClaudeReview
-  # Effort levels passed through on the slash-command line. Lower levels give
-  # fewer, higher-confidence findings; a pre-push gate defaults to medium to
-  # avoid blocking on nits. /code-review documents these; /security-review may
-  # not, but we send them the same way and let Claude interpret.
+  # Effort levels: claude's --effort for the code review, and passed through on
+  # the slash-command line for /security-review, which may not document them
+  # but lets Claude interpret. A pre-push gate defaults to medium.
   EFFORT_LEVELS = %w[low medium high xhigh max].freeze
   DEFAULT_EFFORT = "medium"
 
@@ -24,11 +23,38 @@ module GpushClaudeReview
     diff to review. Prefer it over any default base the skill suggests.
   MD
 
+  # gpush's own code review, not /code-review: that skill only follows
+  # REVIEW.md when the session loads the project's settings, which would let
+  # the branch under review set its reviewer's permissions.
+  CODE_REVIEW = <<~MD.strip.freeze
+    Review the changes in %{range} in this repository for bugs. Run
+    `git diff %{range}` to see them, and read whatever surrounding code
+    you need to judge them. Do not change any file.
+
+    Report only bugs this change adds or makes worse. Check each one against
+    the code before reporting it, and leave out anything you cannot back with
+    a concrete failure scenario. Report a mistake repeated in several places
+    once, and name the other places.
+
+    Give each finding as one paragraph:
+    <file>:<line> - <severity> [<category>]: what is wrong. Failure scenario:
+    the inputs or state, and the wrong result. Fix: the change to make.
+
+    Severity is `important` for a bug that would harm someone, even if the
+    trigger is rare, or `nit` for a minor issue that harms nobody. Category
+    is a short kebab-case word such as correctness or security; use
+    review-md for a break of a REVIEW.md rule. If nothing qualifies, write
+    `(none)` in place of the findings. Write nothing else besides the
+    findings and the EXIT line that follows them: no summary and no counts.
+
+    EXIT 0 when there are no important findings; nits alone do not block.
+  MD
+
   MODE_CONFIG = {
     "code" => {
-      skill: "code-review",
       guidance_file: "REVIEW.md",
-      extra_sections: [USE_THE_DIFF, DO_NOT_LINT],
+      inline_guidance: true,
+      extra_sections: [DO_NOT_LINT],
     }.freeze,
     "security" => {
       skill: "security-review",
@@ -64,6 +90,7 @@ module GpushClaudeReview
         args:,
         options:,
         usage: "gpush claude-review [options]",
+        cli_args: MODE_CONFIG[mode][:skill] ? [] : ["--effort", effort],
       ) do |base_ref|
         build_prompt(
           base_ref,
@@ -88,9 +115,10 @@ module GpushClaudeReview
           (reported by Claude), 3 no usable EXIT line (CLI failure, quota, or
           malformed output).
 
-          --mode=code (default) runs /code-review and follows REVIEW.md when
-          present. --mode=security runs /security-review and follows SECURITY.md
-          when present.
+          --mode=code (default) runs gpush's own code review, with the
+          committed REVIEW.md and CLAUDE.md quoted in its prompt when present.
+          --mode=security runs /security-review and follows SECURITY.md when
+          present.
 
           The review loads no Claude settings files and inherits none of your
           local permissions. It can read the repo and run read-only git
@@ -127,9 +155,18 @@ module GpushClaudeReview
           raise ArgumentError, "unknown mode: #{mode.inspect}"
         end
 
+      range = "#{base_ref}...HEAD"
+      lead =
+        if config[:skill]
+          "/#{config[:skill]} #{effort} #{range}"
+        else
+          format(CODE_REVIEW, range:)
+        end
+
       GpushClaudeAgent.build_prompt(
-        lead: "/#{config[:skill]} #{effort} #{base_ref}...HEAD",
+        lead:,
         guidance_file: config[:guidance_file],
+        inline_guidance: config.fetch(:inline_guidance, false),
         instructions:,
         extra_sections: config[:extra_sections],
       )
