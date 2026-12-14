@@ -73,6 +73,17 @@ RSpec.describe GpushClaudeAgent do
       expect(code).to eq 2
     end
 
+    it "keeps a rejection when the review did not follow REVIEW.md" do
+      code = nil
+      expect {
+        code =
+          described_class.exit_code_from(
+            "REVIEW.md wasn't followed: x\n\nfindings\n\nEXIT 1\n",
+          )
+      }.to output(/WARNING: the review did not follow REVIEW\.md/).to_stderr
+      expect(code).to eq 1
+    end
+
     it "also spots the notice with a typographic apostrophe" do
       code = nil
       expect {
@@ -114,6 +125,12 @@ RSpec.describe GpushClaudeAgent do
     it "loads only project settings, so no personal permissions are inherited" do
       expect(command).to include("--setting-sources")
       expect(command[command.index("--setting-sources") + 1]).to eq "project"
+    end
+
+    it "runs no hooks from the project's settings" do
+      expect(command[command.index("--settings") + 1]).to eq(
+        '{"disableAllHooks":true}',
+      )
     end
 
     it "grants only the read-only git commands" do

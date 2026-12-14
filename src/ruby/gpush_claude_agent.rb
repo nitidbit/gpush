@@ -79,14 +79,22 @@ module GpushClaudeAgent
     end
 
     def exit_code_from(output)
+      code = exit_line_code(output)
       first_line = output.lstrip.lines.first.to_s.strip
-      if (notice = first_line[GUIDANCE_NOT_FOLLOWED])
-        warn "ERROR: the review did not follow " \
-               "#{Regexp.last_match(1)}, so it does not count. " \
-               "Claude said: #{notice.strip.inspect}"
-        return 2
-      end
+      notice = first_line[GUIDANCE_NOT_FOLLOWED] or return code
 
+      if code == 1
+        warn "WARNING: the review did not follow #{Regexp.last_match(1)}. " \
+               "Claude said: #{notice.inspect}"
+        return 1
+      end
+      warn "ERROR: the review did not follow " \
+             "#{Regexp.last_match(1)}, so it does not count. " \
+             "Claude said: #{notice.inspect}"
+      2
+    end
+
+    def exit_line_code(output)
       # Claude sometimes appends a trailing code fence and/or blank lines after
       # the EXIT line, despite being told not to. Step back past those, and
       # past NO_FINDINGS_TRAILER, so they aren't mistaken for a malformed exit.
@@ -182,9 +190,12 @@ module GpushClaudeAgent
         # the developer has already allowed, e.g. a stray
         # "Bash(bundle exec rspec *)" in .claude/settings.local.json. The
         # project source is needed for /code-review to load CLAUDE.md and
-        # follow REVIEW.md.
+        # follow REVIEW.md. Its allow rules do apply to the review; its hooks
+        # do not.
         "--setting-sources",
         "project",
+        "--settings",
+        '{"disableAllHooks":true}',
         "--allowedTools",
         (allowed_tools + extra_tools).join(","),
       ]
@@ -228,10 +239,12 @@ module GpushClaudeAgent
 
       # If nothing streamed (no text_delta events), fall back to the final result
       # text so the agent output is always printed.
-      if output.strip.empty? && result_event &&
-           result_event["result"].is_a?(String)
-        print result_event["result"]
-        output << result_event["result"]
+      final_reply = result_event&.dig("result")
+      final_reply = nil unless final_reply.is_a?(String) &&
+        !final_reply.strip.empty?
+      if output.strip.empty? && final_reply
+        print final_reply
+        output << final_reply
       end
 
       # Claude never got to print an EXIT line (quota, crash, signal, …).
@@ -239,7 +252,9 @@ module GpushClaudeAgent
       ExitHelper.exit(3) unless status.success?
 
       puts # ensure newline after streaming
-      ExitHelper.exit(exit_code_from(output))
+      # The streamed text covers every message of the run, joined with no
+      # separator; the result event holds only the final reply.
+      ExitHelper.exit(exit_code_from(final_reply || output))
     end
 
     private
